@@ -1,0 +1,3 @@
+# Fase de pruebas: no indexar. Cambia por "Allow: /" al lanzar la app.
+User-agent: *
+Disallow: /

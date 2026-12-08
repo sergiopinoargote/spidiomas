@@ -1,0 +1,58 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 380 220" role="img" aria-label="Un autobús llega a la parada donde espera una persona"><title>Un autobús llega a la parada donde espera una persona</title><style>.bob{animation:bob 1.8s ease-in-out infinite}
+.bob2{animation:bob 1.8s ease-in-out -.9s infinite}
+.arm{transform-box:fill-box;transform-origin:50% 100%}
+.wave{animation:wave .9s ease-in-out infinite}
+.wave2{animation:wave2 .9s ease-in-out -.3s infinite}
+.blink{transform-box:fill-box;transform-origin:center;animation:blink 3.6s infinite}
+.pop{transform-box:fill-box;transform-origin:50% 100%;animation:pop 3.4s ease-in-out infinite}
+.pop2{transform-box:fill-box;transform-origin:50% 100%;animation:pop 3.4s ease-in-out -1.7s infinite}
+.float{animation:float 3s ease-in-out infinite}
+.float2{animation:float 3s ease-in-out -1.5s infinite}
+.spin{transform-box:fill-box;transform-origin:center;animation:spin 14s linear infinite}
+.wheel{transform-box:fill-box;transform-origin:center;animation:spin 1.2s linear infinite}
+.drift{animation:drift 9s linear infinite alternate}
+.pulse{transform-box:fill-box;transform-origin:center;animation:pulse 1.2s ease-in-out infinite}
+.tick{transform-box:fill-box;transform-origin:50% 100%;animation:spin 6s linear infinite}
+.twinkle{animation:twinkle 1.8s ease-in-out infinite}
+.twinkle2{animation:twinkle 1.8s ease-in-out -.9s infinite}
+.smoke{animation:smoke 3s ease-out infinite}
+.smoke2{animation:smoke 3s ease-out -1.5s infinite}
+.drive{animation:drive 6s ease-in-out infinite}
+.ring{transform-box:fill-box;transform-origin:center;animation:ring 1.4s ease-in-out infinite}
+.type{animation:type .5s steps(2) infinite}
+@keyframes bob{50%{transform:translateY(-4px)}}
+@keyframes wave{0%,100%{transform:rotate(20deg)}50%{transform:rotate(52deg)}}
+@keyframes wave2{0%,100%{transform:rotate(-20deg)}50%{transform:rotate(-52deg)}}
+@keyframes blink{0%,92%,100%{transform:scaleY(1)}96%{transform:scaleY(.1)}}
+@keyframes pop{0%,8%{transform:scale(0);opacity:0}16%,62%{transform:scale(1);opacity:1}72%,100%{transform:scale(0);opacity:0}}
+@keyframes float{50%{transform:translateY(-7px)}}
+@keyframes spin{to{transform:rotate(360deg)}}
+@keyframes drift{to{transform:translateX(26px)}}
+@keyframes pulse{50%{transform:scale(1.22)}}
+@keyframes twinkle{50%{opacity:.25}}
+@keyframes smoke{0%{transform:translate(0,0) scale(.6);opacity:.9}100%{transform:translate(10px,-34px) scale(1.4);opacity:0}}
+@keyframes drive{0%{transform:translateX(-150px)}45%,60%{transform:translateX(0)}100%{transform:translateX(330px)}}
+@keyframes ring{0%,60%,100%{transform:rotate(0)}10%,30%,50%{transform:rotate(-12deg)}20%,40%{transform:rotate(12deg)}}
+@keyframes type{50%{transform:translateY(2px)}}
+@media (prefers-reduced-motion:reduce){*{animation:none!important}}</style><rect width="380" height="220" fill="#ddf4ff"/><g class="spin"><circle cx="40" cy="32" r="19" fill="#ffc800"/><path d="M66,32L74,32 M14,32L6,32 M40,58L40,66 M40,6L40,-2 M58.2,50.2L63.8,55.8 M21.8,50.2L16.200000000000003,55.8 M58.2,13.8L63.8,8.200000000000003 M21.8,13.8L16.200000000000003,8.200000000000003" stroke="#ffc800" stroke-width="5" stroke-linecap="round"/></g><g class="drift" fill="#fff"><ellipse cx="150" cy="28" rx="30" ry="12"/><ellipse cx="172" cy="20" rx="19" ry="12"/></g><g class="drift float" fill="#fff"><ellipse cx="270" cy="44" rx="30" ry="12"/><ellipse cx="292" cy="36" rx="19" ry="12"/></g><path d="M0,190V146h40v-30h36v20h44v-44h40v54h60v-26h50v36h110v40z" fill="#bfe8ff"/><rect y="190" width="380" height="30" fill="#636363"/><path d="M0,206h380" stroke="#fff" stroke-width="4" stroke-dasharray="22 16"/><rect x="322" y="86" width="6" height="110" fill="#4b4b4b"/><rect x="304" y="68" width="42" height="30" rx="6" fill="#1cb0f6"/><text x="325" y="90" text-anchor="middle" font-size="20" font-weight="800" fill="#fff" font-family="system-ui,sans-serif">BUS</text>
+<g class="drive"><rect x="60" y="100" width="190" height="78" rx="16" fill="#ff9600"/>
+<rect x="60" y="156" width="190" height="10" fill="#e08600"/>
+<rect x="74" y="112" width="34" height="30" rx="5" fill="#ddf4ff"/><rect x="116" y="112" width="34" height="30" rx="5" fill="#ddf4ff"/>
+<rect x="158" y="112" width="34" height="30" rx="5" fill="#ddf4ff"/><rect x="202" y="112" width="36" height="58" rx="5" fill="#fff"/>
+<circle cx="91" cy="130" r="9" fill="#f2b98f"/><circle cx="133" cy="130" r="9" fill="#8d5a3b"/><circle cx="175" cy="130" r="9" fill="#d99a6c"/>
+<circle cx="246" cy="166" r="5" fill="#ffe066"/>
+<g class="wheel"><circle cx="100" cy="180" r="16" fill="#4b4b4b"/><circle cx="100" cy="180" r="6" fill="#afafaf"/><path d="M100,166v28" stroke="#afafaf" stroke-width="3"/></g>
+<g class="wheel"><circle cx="208" cy="180" r="16" fill="#4b4b4b"/><circle cx="208" cy="180" r="6" fill="#afafaf"/><path d="M208,166v28" stroke="#afafaf" stroke-width="3"/></g></g>
+<g transform="translate(290,194) scale(0.6)"><g class="bob">
+  <ellipse cx="0" cy="2" rx="34" ry="6" fill="#000" opacity=".12"/>
+  <rect x="-15" y="-34" width="12" height="34" rx="6" fill="#3c2f7a"/>
+  <rect x="3" y="-34" width="12" height="34" rx="6" fill="#3c2f7a"/>
+  <g class="arm wave2"><rect x="-38" y="-136" width="14" height="58" rx="7" fill="#a560e8"/><circle cx="-31" cy="-138" r="10" fill="#f2b98f"/></g><rect x="24" y="-86" width="14" height="46" rx="7" fill="#8a46cc"/>
+  <rect x="-29" y="-94" width="58" height="72" rx="22" fill="#a560e8"/>
+  <circle cx="0" cy="-124" r="32" fill="#f2b98f"/>
+  <rect x="-36" y="-130" width="13" height="44" rx="6" fill="#4b2e1e"/><rect x="23" y="-130" width="13" height="44" rx="6" fill="#4b2e1e"/><path d="M-33,-122a33,34 0 0 1 66,0c-10,-13-22,-17-33,-17s-23,4-33,17z" fill="#4b2e1e"/>
+  <g class="blink"><circle cx="-11" cy="-122" r="4" fill="#2b2b2b"/><circle cx="11" cy="-122" r="4" fill="#2b2b2b"/></g>
+  <circle cx="-20" cy="-111" r="5" fill="#ff7a7a" opacity=".55"/><circle cx="20" cy="-111" r="5" fill="#ff7a7a" opacity=".55"/>
+  <path d="M-10,-111q10,10 20,0" fill="#fff" stroke="#2b2b2b" stroke-width="3" stroke-linejoin="round"/>
+  
+</g></g></svg>

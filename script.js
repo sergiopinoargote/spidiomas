@@ -92,7 +92,8 @@ let legacyStorageKey = "idiomas-sp-progress-v2";
 const screens = {
   home: document.getElementById("homeScreen"),
   course: document.getElementById("courseScreen"),
-  lesson: document.getElementById("lessonScreen")
+  lesson: document.getElementById("lessonScreen"),
+  complete: document.getElementById("completeScreen")
 };
 const languageGrid = document.getElementById("languageGrid");
 const lessonList = document.getElementById("lessonList");
@@ -109,6 +110,7 @@ const progressBar = document.getElementById("progressBar");
 const progressFill = document.getElementById("progressFill");
 const stepCount = document.getElementById("stepCount");
 const feedbackText = document.getElementById("feedbackText");
+const lessonMascot = document.getElementById("lessonMascot");
 const checkBtn = document.getElementById("checkBtn");
 const continueBtn = document.getElementById("continueBtn");
 const audioBtn = document.getElementById("audioBtn");
@@ -130,6 +132,39 @@ let selectedAssessmentAnswer = null;
 let currentAssessmentId = "";
 let currentAssessmentTitle = "";
 let currentAssessmentKind = "";
+const GAME_STORAGE_KEY = "idiomas-sp-game-v1";
+const comboCount = document.getElementById("comboCount");
+let game = Gamification.sanitizeState(null);
+let lessonMistakes = 0;
+let combo = 0;
+let isFinishing = false;
+const openUnitsByCourse = new Map();
+let currentUser = null;
+let profileName = "";
+let syncPromise = null;
+let syncQueued = false;
+let syncGeneration = 0;
+let syncRetryTimer = null;
+let lastSyncAt = 0;
+let completionToken = 0;
+const SYNC_THROTTLE_MS = 60000;
+const SYNC_RETRY_MS = 30000;
+const remoteResults = new Map();
+const SOUND_STORAGE_KEY = Effects.SOUND_KEY;
+const OWNER_STORAGE_KEY = "idiomas-sp-owner-v1";
+const accountButton = document.getElementById("accountButton");
+const authDialog = document.getElementById("authDialog");
+const authStatus = document.getElementById("authStatus");
+const syncQueue = Api.createSyncQueue({
+  load: () => game.pending,
+  save: (items) => {
+    game.pending = items;
+    saveGame();
+  },
+  send: async (item) => {
+    remoteResults.set(item.id, await Api.completeLesson(item.id, item.mistakes));
+  }
+});
 
 function getStep(key) {
   const [lessonId, rawIndex] = key.split(":");
@@ -200,12 +235,7 @@ function setCurriculum(languageId) {
     unit.lessons.map((lesson) => ({ unit, lesson }))
   );
   lessonById = new Map(availableLessons.map(({ lesson }) => [lesson.id, lesson]));
-  const language = languageId.replace(/(?:A2|B1|B2|C1|C2)$/u, "");
-  storageKey = languageId === "it"
-    ? "idiomas-sp-progress-v3"
-    : curriculum.metadata.level !== "A1"
-      ? `idiomas-sp-progress-${language}-${curriculum.metadata.level.toLowerCase()}-v1`
-      : `idiomas-sp-progress-${language}-v1`;
+  storageKey = storageKeyFor(languageId);
   legacyStorageKey = languageId === "it" ? "idiomas-sp-progress-v2" : null;
   progress = loadProgress();
   document.getElementById("courseEyebrow").textContent = `Curso ${curriculum.metadata.level} · ${curriculum.metadata.languageName}`;
@@ -214,6 +244,16 @@ function setCurriculum(languageId) {
     : `${curriculum.metadata.languageName} ${curriculum.metadata.level} · ${
       { A2: "Elemental", B1: "Intermedio", B2: "Avanzado", C1: "Dominio", C2: "Maestría" }[curriculum.metadata.level]
     }`;
+}
+
+function storageKeyFor(languageId) {
+  const level = curricula[languageId].metadata.level;
+  const language = languageId.replace(/(?:A2|B1|B2|C1|C2)$/u, "");
+  return languageId === "it"
+    ? "idiomas-sp-progress-v3"
+    : level !== "A1"
+      ? `idiomas-sp-progress-${language}-${level.toLowerCase()}-v1`
+      : `idiomas-sp-progress-${language}-v1`;
 }
 
 function loadProgress() {
@@ -270,6 +310,8 @@ function showScreen(name) {
   Object.entries(screens).forEach(([screenName, element]) => {
     element.hidden = screenName !== name;
   });
+  // La pantalla de inicio es común a todos los cursos; el resto sigue el idioma de apoyo del curso.
+  UiI18n.setLanguage(name === "home" ? "es" : curriculum.metadata.supportLanguage);
   window.scrollTo(0, 0);
 }
 
@@ -280,7 +322,25 @@ function renderLanguages() {
     button.type = "button";
     button.className = `language-card${language.available ? " available" : ""}`;
     button.disabled = !language.available;
-    button.innerHTML = `<span class="language-flag" aria-hidden="true">${language.flag}</span><span class="language-name">${language.name}</span><span class="language-status">${language.available ? "Empezar" : "Próximamente"}</span>`;
+    // Imagen en lugar del emoji: Windows no dibuja las banderas de países.
+    const flag = document.createElement("span");
+    flag.className = "language-flag";
+    flag.setAttribute("aria-hidden", "true");
+    const flagImage = document.createElement("img");
+    flagImage.src = `./assets/flags/${language.id}.svg`;
+    flagImage.alt = "";
+    flagImage.width = 40;
+    flagImage.height = 40;
+    flagImage.decoding = "async";
+    flagImage.addEventListener("error", () => { flag.textContent = language.flag; }, { once: true });
+    flag.append(flagImage);
+    const name = document.createElement("span");
+    name.className = "language-name";
+    name.textContent = language.name;
+    const status = document.createElement("span");
+    status.className = "language-status";
+    status.textContent = language.available ? "Empezar" : "Próximamente";
+    button.append(flag, name, status);
     if (language.available) button.addEventListener("click", () => openCourse(language.id));
     languageGrid.append(button);
   });
@@ -297,38 +357,96 @@ function renderCourse() {
   document.getElementById("startDiagnostic").textContent =
     `Hacer diagnóstico ${curriculum.metadata.level}`;
   lessonList.replaceChildren();
+  const unitNav = document.getElementById("unitNav");
+  unitNav.replaceChildren();
+  const nextEntry = availableLessons.find(({ lesson }) => !progress.completedLessons.includes(lesson.id));
+  const currentUnitId = nextEntry ? nextEntry.unit.id : curriculum.units[0]?.id;
+  // Unidades desplegadas: la actual siempre, más las que la persona haya abierto en este curso.
+  if (!openUnitsByCourse.has(curriculumKey)) openUnitsByCourse.set(curriculumKey, new Set());
+  const openUnits = openUnitsByCourse.get(curriculumKey);
+  const chips = document.createElement("div");
+  chips.className = "unit-chips";
+  unitNav.append(chips);
 
   curriculum.roadmap.forEach((roadmapUnit, unitIndex) => {
     const unit = curriculum.units.find((item) => item.id === roadmapUnit.id);
-    const section = document.createElement("section");
-    section.className = `unit-card${unit ? " unit-available" : " unit-upcoming"}`;
-    const heading = document.createElement("div");
+    const doneCount = unit
+      ? unit.lessons.filter((lesson) => progress.completedLessons.includes(lesson.id)).length
+      : 0;
+    const unitDone = Boolean(unit) && doneCount === unit.lessons.length;
+    const isCurrentUnit = Boolean(unit) && unit.id === currentUnitId && !unitDone;
+
+    const section = document.createElement("details");
+    section.className = `unit-card${unit ? " unit-available" : " unit-upcoming"}${unitDone ? " unit-done" : ""}${isCurrentUnit ? " unit-current" : ""}`;
+    section.id = `unit-${unitIndex + 1}`;
+    section.open = Boolean(unit) && (unit.id === currentUnitId || openUnits.has(unit.id));
+
+    const heading = document.createElement("summary");
     heading.className = "unit-heading";
     const number = document.createElement("span");
     number.className = "unit-number";
-    number.textContent = String(unitIndex + 1);
+    number.textContent = unitDone ? "✓" : String(unitIndex + 1);
     const copy = document.createElement("span");
     copy.className = "unit-copy";
     const title = document.createElement("strong");
-    title.textContent = roadmapUnit.title;
+    title.textContent = `${unitIndex + 1}. ${roadmapUnit.title}`;
     const objective = document.createElement("small");
     objective.textContent = roadmapUnit.canDo;
     copy.append(title, objective);
-    heading.append(number, copy);
+    const meta = document.createElement("span");
+    meta.className = "unit-meta";
+    meta.textContent = unit ? `${doneCount}/${unit.lessons.length}` : "Pronto";
+    meta.setAttribute("aria-label", unit
+      ? `${doneCount} de ${unit.lessons.length} lecciones completadas`
+      : "Contenido en preparación");
+    heading.append(number, copy, meta);
+    // Solo se recuerda lo que la persona abre o cierra a mano, no lo que se despliega solo.
+    heading.addEventListener("click", () => {
+      if (!unit) return;
+      setTimeout(() => {
+        if (section.open) openUnits.add(unit.id);
+        else openUnits.delete(unit.id);
+      }, 0);
+    });
+
+    const body = document.createElement("div");
+    body.className = "unit-body";
     const syllabus = document.createElement("p");
     syllabus.className = "unit-syllabus";
     syllabus.textContent = `Gramática: ${roadmapUnit.grammar}. Sonidos: ${roadmapUnit.sounds}. Léxico: ${roadmapUnit.vocabulary}. Práctica: ${roadmapUnit.game}.`;
-    section.append(heading, syllabus);
+    section.append(heading, body);
+
+    const scene = WordEmoji.sceneFor(unit?.id ?? roadmapUnit.id);
+    if (scene) {
+      const picture = document.createElement("img");
+      picture.className = "unit-scene";
+      picture.src = scene.src;
+      picture.alt = scene.alt;
+      picture.width = 380;
+      picture.height = 220;
+      picture.loading = "lazy";
+      picture.decoding = "async";
+      body.append(picture);
+    }
 
     if (unit) {
+      const lessons = document.createElement("div");
+      lessons.className = "unit-lessons";
       unit.lessons.forEach((lesson) => {
         const completed = progress.completedLessons.includes(lesson.id);
+        const unlocked = isLessonUnlocked(lesson.id);
+        const isNext = nextEntry?.lesson.id === lesson.id;
         const button = document.createElement("button");
         button.type = "button";
-        button.className = "lesson-card";
+        button.className = `lesson-card${unlocked ? "" : " lesson-locked"}${isNext ? " lesson-next" : ""}${completed ? " lesson-done" : ""}`;
+        if (!unlocked) {
+          // aria-disabled en vez de disabled: sigue siendo enfocable y el lector anuncia por qué está bloqueada.
+          button.setAttribute("aria-disabled", "true");
+          button.setAttribute("aria-label", `${lesson.title}, bloqueada: completa la lección anterior`);
+        }
         const marker = document.createElement("span");
         marker.className = "lesson-number";
-        marker.textContent = completed ? "✓" : "›";
+        marker.textContent = completed ? "✓" : unlocked ? "›" : "🔒";
         const lessonCopy = document.createElement("span");
         lessonCopy.className = "lesson-copy";
         const lessonTitle = document.createElement("strong");
@@ -340,18 +458,43 @@ function renderCourse() {
         objective.textContent = lesson.objective;
         lessonCopy.append(lessonTitle, details, objective);
         button.append(marker, lessonCopy);
-        button.addEventListener("click", () => startLesson(lesson.id));
-        section.append(button);
+        button.addEventListener("click", () => {
+          if (unlocked) startLesson(lesson.id);
+          else Effects.playFx(button, "fx-shake");
+        });
+        lessons.append(button);
       });
-      section.append(renderUnitResources(unit, unitIndex));
+      body.append(lessons, syllabus, renderUnitResources(unit, unitIndex));
     } else {
       const notice = document.createElement("p");
       notice.className = "unit-coming-soon";
       notice.textContent = "Contenido en preparación";
-      section.append(notice);
+      body.append(syllabus, notice);
     }
     lessonList.append(section);
+
+    const chip = document.createElement("button");
+    chip.type = "button";
+    chip.className = `unit-chip${unitDone ? " unit-chip-done" : ""}${isCurrentUnit ? " unit-chip-current" : ""}${unit ? "" : " unit-chip-upcoming"}`;
+    chip.textContent = String(unitIndex + 1);
+    chip.title = roadmapUnit.title;
+    chip.setAttribute("aria-label", `Unidad ${unitIndex + 1}: ${roadmapUnit.title}${unitDone ? ", completada" : isCurrentUnit ? ", en curso" : ""}`);
+    if (isCurrentUnit) chip.setAttribute("aria-current", "true");
+    chip.addEventListener("click", () => {
+      section.open = true;
+      if (unit) openUnits.add(unit.id);
+      section.scrollIntoView({ behavior: "smooth", block: "start" });
+      heading.focus({ preventScroll: true });
+    });
+    chips.append(chip);
   });
+
+  if (nextEntry) {
+    const resume = makeButton("Continuar ›", "unit-resume", () => startLesson(nextEntry.lesson.id));
+    resume.setAttribute("aria-label", `Continuar con la lección: ${nextEntry.lesson.title}`);
+    resume.title = nextEntry.lesson.title;
+    unitNav.append(resume);
+  }
 
   const count = progress.reviewIds.length;
   reviewCount.textContent = count
@@ -450,6 +593,7 @@ function renderUnitResources(unit, unitIndex) {
     updateMasterPrompt();
     const promptPanel = [...document.querySelectorAll(".resource-panel summary")]
       .find((summary) => summary.textContent.includes("Prompt maestro"));
+    document.getElementById("toolsFold").open = true;
     promptPanel.parentElement.open = true;
     promptPanel.scrollIntoView({ behavior: "smooth", block: "center" });
   });
@@ -469,7 +613,12 @@ function renderUnitResources(unit, unitIndex) {
     checklist.append(item);
   });
   projectCard.append(projectTitle, task, evidence, checklist);
-  resources.append(assessmentButton, promptButton, projectCard);
+  const extras = document.createElement("details");
+  extras.className = "unit-extras";
+  const extrasSummary = document.createElement("summary");
+  extrasSummary.textContent = "Tarea de producción y prompt IA";
+  extras.append(extrasSummary, promptButton, projectCard);
+  resources.append(assessmentButton, extras);
   return resources;
 }
 
@@ -768,7 +917,9 @@ function openCourse(languageId, level = "A1") {
 function startLesson(lessonId) {
   const lesson = lessonById.get(lessonId);
   if (!lesson) return;
+  if (!isLessonUnlocked(lessonId)) return;
   isReviewSession = false;
+  resetLessonSession();
   activeSteps = lesson.steps.map((step, index) => ({
     lesson,
     step,
@@ -784,6 +935,7 @@ function startLesson(lessonId) {
 
 function startReview() {
   isReviewSession = true;
+  resetLessonSession();
   activeSteps = progress.reviewIds.map(getStep).filter(Boolean);
   if (!activeSteps.length) {
     renderCourse();
@@ -821,6 +973,7 @@ function renderStep() {
   audioBtn.hidden = true;
   feedbackText.textContent = "";
   feedbackText.className = "feedback";
+  Mascot.show(lessonMascot, "idle");
   checkBtn.disabled = true;
   checkBtn.hidden = true;
   continueBtn.hidden = false;
@@ -882,7 +1035,35 @@ function renderVocabulary(lesson, step) {
     pronunciation.textContent = pronunciationText ? `Pronunciación: ${pronunciationText}` : "";
     const translation = document.createElement("span");
     translation.textContent = getTranslation(item);
-    top.append(italian, speak);
+    const unitId = availableLessons.find((entry) => entry.lesson.id === lesson.id)?.unit.id;
+    const picture = document.createElement("span");
+    picture.className = "vocabulary-picture";
+    picture.setAttribute("aria-hidden", "true");
+    // El diccionario de ilustraciones está en español: en el curso de español se busca
+    // por la propia palabra, porque su traducción está en inglés.
+    const emojiSource = curriculum.metadata.language === "es" ? targetText : getTranslation(item);
+    const emoji = WordEmoji.forWord(emojiSource, unitId);
+    const imagePath = WordEmoji.imagePath(emoji);
+    if (imagePath) {
+      const image = document.createElement("img");
+      image.src = imagePath;
+      image.alt = "";
+      image.width = 64;
+      image.height = 64;
+      image.loading = "lazy";
+      image.decoding = "async";
+      // Si la imagen no carga (por ejemplo, sin conexión), queda el emoji del sistema.
+      image.addEventListener("error", () => { picture.textContent = emoji; }, { once: true });
+      picture.append(image);
+    } else {
+      picture.textContent = emoji;
+    }
+    speak.addEventListener("click", () => {
+      picture.classList.remove("is-bouncing");
+      void picture.offsetWidth;
+      picture.classList.add("is-bouncing");
+    });
+    top.append(picture, italian, speak);
     card.append(top);
     if (pronunciationText) card.append(pronunciation);
     card.append(translation);
@@ -1120,6 +1301,7 @@ function verifyAnswer() {
   if (current.step.type === "dialogue") {
     if (selectedAnswer !== "correct") {
       addToReview(current.key);
+      registerMistake();
       feedbackText.textContent = "Esa respuesta no encaja en esta situación. Prueba otra opción.";
       feedbackText.className = "feedback incorrect";
       selectedAnswer = null;
@@ -1136,6 +1318,7 @@ function verifyAnswer() {
     const accepted = current.step.acceptedAnswers || [expected];
     if (!accepted.some((answer) => normalizeAnswer(answer) === normalizeAnswer(selectedAnswer))) {
       addToReview(current.key);
+      registerMistake();
       feedbackText.textContent = current.step.feedback || "Casi. Revisa la frase e inténtalo otra vez.";
       feedbackText.className = "feedback incorrect";
       selectedAnswer = null;
@@ -1152,6 +1335,7 @@ function verifyAnswer() {
   }
 
   feedbackText.className = "feedback correct";
+  registerHit();
   clearReview(current.key);
   optionsContainer.querySelectorAll("button").forEach((button) => {
     button.disabled = true;
@@ -1166,6 +1350,47 @@ function verifyAnswer() {
     ? (dialogueTurnIndex === current.step.turns.length - 1 ? "Terminar diálogo" : "Siguiente")
     : (currentStepIndex === activeSteps.length - 1 ? "Terminar lección" : "Continuar");
   continueBtn.focus();
+}
+
+function resetLessonSession() {
+  lessonMistakes = 0;
+  combo = 0;
+  isFinishing = false;
+  renderCombo();
+}
+
+function renderCombo() {
+  comboCount.hidden = combo < 2;
+  comboCount.textContent = combo >= 2 ? `🔥 ×${combo}` : "";
+}
+
+function registerMistake() {
+  lessonMistakes += 1;
+  combo = 0;
+  renderCombo();
+  Effects.playFx(answerArea, "fx-shake");
+  Effects.buzz();
+  reactMascot(false);
+}
+
+function registerHit() {
+  combo += 1;
+  renderCombo();
+  optionsContainer.querySelector('.option-btn[aria-pressed="true"]')?.classList.add("is-correct");
+  Effects.playFx(feedbackText, "fx-pop");
+  Effects.chime();
+  reactMascot(true);
+}
+
+// Elegir otra opción o volver a escribir cuenta como un nuevo intento.
+answerArea.addEventListener("click", (event) => {
+  if (event.target.closest(".option-btn")) Mascot.rest(lessonMascot);
+});
+answerArea.addEventListener("input", () => Mascot.rest(lessonMascot));
+
+function reactMascot(correct) {
+  Mascot.show(lessonMascot, Mascot.moodFor({ correct, combo }));
+  Effects.playFx(lessonMascot, "fx-pop");
 }
 
 function normalizeAnswer(value) {
@@ -1204,6 +1429,7 @@ function continueLesson() {
       selectedAnswer = null;
       feedbackText.textContent = "";
       feedbackText.className = "feedback";
+      Mascot.show(lessonMascot, "idle");
       renderDialogueTurn(current.step);
       return;
     }
@@ -1219,15 +1445,416 @@ function continueLesson() {
     return;
   }
 
-  if (!isReviewSession) {
-    const lessonId = current.lesson.id;
-    if (!progress.completedLessons.includes(lessonId)) {
-      progress.completedLessons.push(lessonId);
-      saveProgress();
+  if (isReviewSession) finishReview();
+  else finishLesson(current.lesson);
+}
+
+function todayKey() {
+  return Gamification.localDateKey(new Date());
+}
+
+function loadGame() {
+  try {
+    return Gamification.sanitizeState(JSON.parse(localStorage.getItem(GAME_STORAGE_KEY) || "null"));
+  } catch (error) {
+    console.error("No se pudo leer el estado de juego guardado:", error);
+    return Gamification.sanitizeState(null);
+  }
+}
+
+function saveGame() {
+  try {
+    localStorage.setItem(GAME_STORAGE_KEY, JSON.stringify(game));
+    return true;
+  } catch (error) {
+    console.error("No se pudo guardar el estado de juego:", error);
+    return false;
+  }
+}
+
+function renderHud() {
+  const streak = Gamification.displayStreak(game, todayKey());
+  const { level } = Gamification.levelProgress(game.xp);
+  const hudStreak = document.getElementById("hudStreak");
+  const hudXp = document.getElementById("hudXp");
+  const hudLevel = document.getElementById("hudLevel");
+  hudStreak.textContent = `🔥 ${streak}`;
+  hudStreak.setAttribute("aria-label", `Racha: ${streak} ${streak === 1 ? "día" : "días"}`);
+  hudStreak.classList.toggle("hud-streak-active", game.lastActiveDate === todayKey());
+  hudXp.textContent = `⭐ ${game.xp}`;
+  hudXp.setAttribute("aria-label", `${game.xp} puntos de experiencia`);
+  hudLevel.textContent = `Nv. ${level}`;
+  hudLevel.setAttribute("aria-label", `Nivel ${level}`);
+}
+
+function showCompletion({ xpGained, totalXp, streak }) {
+  const before = Gamification.levelProgress(totalXp - xpGained);
+  const after = Gamification.levelProgress(totalXp);
+  const leveledUp = after.level > before.level;
+  const levelBar = document.getElementById("completeLevelBar");
+  const levelFill = document.getElementById("completeLevelFill");
+  document.getElementById("completeXpNote").textContent = xpGained === 0
+    ? "Ya habías completado esta lección: no suma XP, pero tu racha cuenta."
+    : xpGained > 10 ? "Sin errores: incluye 5 XP de bono." : "Termínala sin errores para ganar 5 XP más.";
+  document.getElementById("completeStreak").textContent = `${streak} ${streak === 1 ? "día" : "días"}`;
+  document.getElementById("completeLevelText").textContent = leveledUp
+    ? `¡Subiste al nivel ${after.level}!`
+    : `Nivel ${after.level} · ${after.current} de ${after.needed} XP para el nivel ${after.level + 1}`;
+  levelBar.setAttribute("aria-valuenow", String(after.percent));
+  levelFill.style.width = `${leveledUp ? 0 : before.percent}%`;
+  showScreen("complete");
+  Effects.confetti(document.getElementById("completeConfetti"));
+  Effects.countUp(document.getElementById("completeXp"), 0, xpGained);
+  requestAnimationFrame(() => {
+    levelFill.style.width = `${after.percent}%`;
+  });
+  document.getElementById("completeTitle").focus();
+}
+
+// Hay cuenta asociada aunque la sesión no se pueda leer ahora mismo (por ejemplo, sin conexión).
+function isAccountLinked() {
+  return Api.isEnabled() && Boolean(currentUser || game.syncedUserId);
+}
+
+function finishLesson(lesson) {
+  if (isFinishing) return;
+  isFinishing = true;
+  const mistakes = lessonMistakes;
+  // Se relee lo guardado por si otra pestaña completó la misma lección.
+  progress = loadProgress();
+  game = loadGame();
+  const firstTime = !progress.completedLessons.includes(lesson.id);
+  if (firstTime) {
+    progress.completedLessons.push(lesson.id);
+    saveProgress();
+  }
+  const result = Gamification.applyCompletion(game, { firstTime, mistakes, today: todayKey() });
+  game = result.state;
+  saveGame();
+
+  // Con cuenta, la lección se encola antes de cualquier llamada de red: así nunca se pierde.
+  let remoteId = null;
+  if (isAccountLinked()) {
+    const unitId = availableLessons.find((entry) => entry.lesson.id === lesson.id)?.unit.id;
+    remoteId = Api.remoteLessonId(curriculum.metadata, unitId, lesson.id);
+    syncQueue.enqueue({ id: remoteId, mistakes });
+  }
+
+  // La pantalla final sale al instante con el cálculo local y se corrige si el servidor dice otra cosa.
+  const shown = { xpGained: result.xpGained, totalXp: game.xp, streak: game.streak };
+  const token = ++completionToken;
+  renderHud();
+  showCompletion(shown);
+  if (!remoteId) return;
+  syncNow().then(() => {
+    const remote = remoteResults.get(remoteId);
+    remoteResults.delete(remoteId);
+    if (!remote || token !== completionToken || screens.complete.hidden) return;
+    if (remote.xpGained !== shown.xpGained || remote.totalXp !== shown.totalXp || remote.streak !== shown.streak) {
+      showCompletion(remote);
     }
+  });
+}
+
+// Lecciones completadas en este dispositivo, en todos los cursos, con su identificador remoto.
+function collectLocalCompletions() {
+  const completions = [];
+  for (const [languageId, course] of Object.entries(curricula)) {
+    let stored = null;
+    try {
+      stored = JSON.parse(localStorage.getItem(storageKeyFor(languageId)) || "null");
+    } catch (error) {
+      console.error("No se pudo leer el progreso guardado de un curso:", error);
+    }
+    if (!stored || !Array.isArray(stored.completedLessons)) continue;
+    const completed = new Set(stored.completedLessons);
+    course.units.forEach((unit) => unit.lessons.forEach((lesson) => {
+      if (completed.has(lesson.id)) {
+        // mistakes: 1 evita regalar el bono de «sin errores» a lecciones cuyo detalle no se guardó.
+        completions.push({ id: Api.remoteLessonId(course.metadata, unit.id, lesson.id), mistakes: 1 });
+      }
+    }));
+  }
+  return completions;
+}
+
+// Añade al progreso local las lecciones que la cuenta ya tiene completadas en el servidor.
+function mergeRemoteCompletions(remoteIds) {
+  const remote = new Set(remoteIds);
+  let currentCourseChanged = false;
+  for (const [languageId, course] of Object.entries(curricula)) {
+    const lessonIds = course.units.flatMap((unit) => unit.lessons
+      .filter((lesson) => remote.has(Api.remoteLessonId(course.metadata, unit.id, lesson.id)))
+      .map((lesson) => lesson.id));
+    if (!lessonIds.length) continue;
+    if (languageId === curriculumKey) {
+      const missing = lessonIds.filter((id) => !progress.completedLessons.includes(id));
+      if (missing.length) {
+        progress.completedLessons.push(...missing);
+        saveProgress();
+        currentCourseChanged = true;
+      }
+      continue;
+    }
+    try {
+      const key = storageKeyFor(languageId);
+      const parsed = JSON.parse(localStorage.getItem(key) || "null");
+      const stored = parsed && typeof parsed === "object" && !Array.isArray(parsed) ? parsed : {};
+      const completed = Array.isArray(stored.completedLessons) ? stored.completedLessons : [];
+      const merged = [...new Set([...completed, ...lessonIds])];
+      if (merged.length !== completed.length) {
+        localStorage.setItem(key, JSON.stringify({
+          ...stored,
+          completedLessons: merged,
+          reviewIds: Array.isArray(stored.reviewIds) ? stored.reviewIds : []
+        }));
+      }
+    } catch (error) {
+      console.error("No se pudo combinar el progreso de un curso:", error);
+    }
+  }
+  if (currentCourseChanged && !screens.course.hidden) renderCourse();
+}
+
+function syncNow() {
+  if (syncPromise) {
+    // Lo que se encole mientras hay una sincronización en curso se envía en otra pasada.
+    syncQueued = true;
+    return syncPromise;
+  }
+  syncPromise = (async () => {
+    do {
+      syncQueued = false;
+      await runSync();
+    } while (syncQueued);
+  })().finally(() => {
+    syncPromise = null;
+    const hasPending = game.pending.length > 0 || game.pendingTouch;
+    if (hasPending && currentUser && !syncRetryTimer) {
+      syncRetryTimer = setTimeout(() => {
+        syncRetryTimer = null;
+        syncNow();
+      }, SYNC_RETRY_MS);
+    }
+  });
+  return syncPromise;
+}
+
+async function runSync() {
+  if (!Api.isEnabled()) return;
+  const generation = syncGeneration;
+  const user = await Api.getUser();
+  if (generation !== syncGeneration) return;
+  // Sin red la sesión puede no leerse: se conserva la última cuenta conocida en vez de darla por cerrada.
+  if (user) setCurrentUser(user);
+  if (!currentUser) return;
+  const userId = currentUser.id;
+  // Cierto si la persona salió o cambió de cuenta mientras esperábamos una respuesta.
+  const isStale = () => generation !== syncGeneration || currentUser?.id !== userId;
+  lastSyncAt = Date.now();
+  adoptDeviceProgressFor(userId);
+  try {
+    // La zona horaria se reenvía cuando cambia (viaje, otro dispositivo) para que «hoy» coincida con el del servidor.
+    const tz = Intl.DateTimeFormat().resolvedOptions().timeZone;
+    if (game.syncedUserId !== userId || game.syncedTz !== tz) {
+      await Api.updateProfile(null, tz);
+      if (isStale()) return;
+      game.syncedUserId = userId;
+      game.syncedTz = tz;
+      saveGame();
+    }
+    if (game.pendingTouch) {
+      await Api.touchStreak();
+      if (isStale()) return;
+      game.pendingTouch = false;
+      saveGame();
+    }
+    // En cada sincronización se sube todo lo local que el servidor no tenga, no solo la primera vez.
+    const remoteIds = await Api.fetchCompletedLessons();
+    if (isStale()) return;
+    Api.missingCompletions(collectLocalCompletions(), remoteIds).forEach((item) => syncQueue.enqueue(item));
+    await syncQueue.flush();
+    if (isStale()) return;
+    mergeRemoteCompletions(remoteIds);
+    const profile = await Api.fetchProfile();
+    if (isStale() || !profile) return;
+    profileName = profile.displayName;
+    // Con envíos pendientes el estado local va por delante: no se pisa hasta vaciar la cola.
+    if (game.pending.length === 0 && !game.pendingTouch) {
+      game.xp = profile.xp;
+      game.streak = profile.streak;
+      game.lastActiveDate = profile.lastActiveDate;
+      saveGame();
+      renderHud();
+    }
+    renderAccount();
+  } catch (error) {
+    // Sin red la app sigue en local y se reintenta después; cualquier otro fallo se deja registrado.
+    if (!["network", "not_authenticated"].includes(error?.message)) {
+      console.error("La sincronización no pudo completarse:", error);
+    }
+  }
+}
+
+// El progreso del dispositivo pertenece a la primera cuenta que lo sincroniza. Si entra otra
+// cuenta distinta, se borra antes de sincronizar para no subirle las lecciones de otra persona.
+function adoptDeviceProgressFor(userId) {
+  let ownerId = null;
+  try {
+    ownerId = localStorage.getItem(OWNER_STORAGE_KEY);
+  } catch (error) {
+    ownerId = null;
+  }
+  const action = Api.deviceProgressAction(ownerId, userId);
+  if (action === "keep") return;
+  try {
+    if (action === "replace") {
+      Object.keys(curricula).forEach((languageId) => localStorage.removeItem(storageKeyFor(languageId)));
+      localStorage.removeItem("idiomas-sp-progress-v2");
+      progress = loadProgress();
+      game = Gamification.sanitizeState(null);
+      saveGame();
+      renderHud();
+      if (!screens.course.hidden) renderCourse();
+    }
+    localStorage.setItem(OWNER_STORAGE_KEY, userId);
+  } catch (error) {
+    console.error("No se pudo preparar el progreso del dispositivo para esta cuenta:", error);
+  }
+}
+
+function setCurrentUser(user) {
+  currentUser = user;
+  if (!user) profileName = "";
+  renderAccount();
+}
+
+function renderAccount() {
+  accountButton.hidden = !Api.isEnabled();
+  accountButton.textContent = currentUser
+    ? `👤 ${profileName || currentUser.email || "Mi cuenta"}`
+    : game.syncedUserId ? "👤 Sin conexión" : "Guardar mi progreso";
+  document.getElementById("authSignedOut").hidden = Boolean(currentUser);
+  document.getElementById("authSignedIn").hidden = !currentUser;
+  document.getElementById("authTitle").textContent = currentUser ? "Tu cuenta" : "Guarda tu progreso";
+  document.getElementById("authEmailLabel").textContent = currentUser?.email || "";
+}
+
+function setAuthStatus(message, isError = false) {
+  authStatus.textContent = message;
+  authStatus.classList.toggle("auth-status-error", isError);
+}
+
+function openAuthDialog() {
+  setAuthStatus("");
+  renderAccount();
+  document.getElementById("authName").value = profileName;
+  authDialog.showModal();
+}
+
+async function submitSignIn(event) {
+  event.preventDefault();
+  const email = document.getElementById("authEmail").value.trim();
+  const submit = document.getElementById("authSubmit");
+  if (!Api.isValidEmail(email)) {
+    setAuthStatus(Api.userMessage("invalid_email"), true);
+    document.getElementById("authEmail").focus();
+    return;
+  }
+  submit.disabled = true;
+  setAuthStatus("Enviando enlace…");
+  try {
+    await Api.signIn(email);
+    setAuthStatus(`Te enviamos un enlace a ${email}. Ábrelo en este dispositivo para entrar.`);
+  } catch (error) {
+    setAuthStatus(Api.userMessage(error.message), true);
+  } finally {
+    submit.disabled = false;
+  }
+}
+
+async function submitDisplayName(event) {
+  event.preventDefault();
+  const name = document.getElementById("authName").value.trim();
+  if (!Api.isValidDisplayName(name)) {
+    setAuthStatus(Api.userMessage("invalid_name"), true);
+    document.getElementById("authName").focus();
+    return;
+  }
+  try {
+    const tz = Intl.DateTimeFormat().resolvedOptions().timeZone;
+    await Api.updateProfile(name, tz);
+    game.syncedTz = tz;
+    saveGame();
+    profileName = name;
+    renderAccount();
+    setAuthStatus("Nombre guardado.");
+  } catch (error) {
+    setAuthStatus(Api.userMessage(error.message), true);
+  }
+}
+
+async function signOutAccount() {
+  // Invalida cualquier sincronización en curso para que no devuelva datos de la cuenta al dispositivo.
+  syncGeneration += 1;
+  clearTimeout(syncRetryTimer);
+  syncRetryTimer = null;
+  try {
+    await Api.signOut();
+  } catch (error) {
+    // supabase-js borra la sesión local antes de avisar al servidor: aunque falle la red, ya se salió.
+  }
+  game = Gamification.sanitizeState(null);
+  saveGame();
+  setCurrentUser(null);
+  renderHud();
+  if (authDialog.open) authDialog.close();
+}
+
+function renderSoundToggle() {
+  let enabled = false;
+  try {
+    enabled = localStorage.getItem(SOUND_STORAGE_KEY) === "on";
+  } catch (error) {
+    enabled = false;
+  }
+  const toggle = document.getElementById("soundToggle");
+  toggle.setAttribute("aria-pressed", String(enabled));
+  toggle.textContent = enabled ? "🔊 Sonido" : "🔇 Sonido";
+  return enabled;
+}
+
+function toggleSound() {
+  try {
+    localStorage.setItem(SOUND_STORAGE_KEY, renderSoundToggle() ? "off" : "on");
+  } catch (error) {
+    console.error("No se pudo guardar la preferencia de sonido:", error);
+  }
+  if (renderSoundToggle()) Effects.chime();
+}
+
+function finishReview() {
+  if (isFinishing) return;
+  isFinishing = true;
+  game = Gamification.applyActivity(loadGame(), todayKey());
+  saveGame();
+  renderHud();
+  if (isAccountLinked()) {
+    // Queda anotado hasta que el servidor lo confirme, también si ahora no hay red.
+    game.pendingTouch = true;
+    saveGame();
+    syncNow();
   }
   showScreen("course");
   renderCourse();
+}
+
+function isLessonUnlocked(lessonId) {
+  const order = availableLessons.map(({ lesson }) => lesson.id);
+  const completedIndexes = progress.completedLessons
+    .map((id) => order.indexOf(id))
+    .filter((index) => index >= 0);
+  return Gamification.isUnlocked(order.indexOf(lessonId), completedIndexes);
 }
 
 function speakTargetLanguage(text) {
@@ -1239,43 +1866,85 @@ function speakTargetLanguage(text) {
   const speech = window.speechSynthesis;
   const language = curriculum.metadata.speechLanguage ||
     `${curriculum.metadata.language}-${curriculum.metadata.language.toUpperCase()}`;
-  const targetText = String(text).split(/\s+—\s+/u, 1)[0].trim();
-  const voices = speech.getVoices();
-  const preferredVoice = chooseSpeechVoice(voices, language);
-  const utterance = new SpeechSynthesisUtterance(targetText);
-  utterance.lang = language;
-  utterance.rate = 0.88;
-  utterance.pitch = 1;
-  utterance.volume = 1;
-  if (preferredVoice) utterance.voice = preferredVoice;
-  utterance.onerror = (event) => {
-    if (event.error === "canceled" || event.error === "interrupted") return;
-    feedbackText.textContent = "No se pudo reproducir el audio. Comprueba las voces y el sonido de tu dispositivo.";
-    feedbackText.className = "feedback";
+  const targetText = Speech.cleanSpeechText(text);
+  if (!targetText) return;
+
+  // Tocar dos veces seguidas el mismo audio lo repite despacio.
+  const now = Date.now();
+  const slow = lastSpoken.text === targetText && now - lastSpoken.at < 6000 && !lastSpoken.slow;
+  lastSpoken = { text: targetText, at: now, slow };
+
+  const speakWith = (voices) => {
+    const preferredVoice = Speech.chooseVoice(voices, language);
+    // Sin voz del idioma, el navegador leería con su voz inglesa por defecto.
+    if (!preferredVoice) {
+      feedbackText.textContent = voices.length
+        ? "Tu dispositivo no tiene una voz para este idioma. Puedes instalarla en los ajustes de voz del sistema."
+        : "Las voces aún no están listas. Vuelve a tocar el audio en unos segundos.";
+      feedbackText.className = "feedback";
+      voicesNotice = !voices.length;
+      return;
+    }
+    if (voicesNotice) {
+      feedbackText.textContent = "";
+      voicesNotice = false;
+    }
+    speech.cancel();
+    Speech.splitForSpeech(targetText).forEach((chunk) => {
+      const utterance = new SpeechSynthesisUtterance(chunk);
+      utterance.lang = preferredVoice.lang || language;
+      utterance.rate = slow ? 0.6 : 0.9;
+      utterance.pitch = 1;
+      utterance.volume = 1;
+      utterance.voice = preferredVoice;
+      utterance.onerror = (event) => {
+        if (event.error === "canceled" || event.error === "interrupted") return;
+        feedbackText.textContent = "No se pudo reproducir el audio. Comprueba las voces y el sonido de tu dispositivo.";
+        feedbackText.className = "feedback";
+      };
+      speech.speak(utterance);
+    });
+    // Safari y Chrome a veces dejan la cola en pausa tras cambiar de pestaña.
+    if (speech.paused) speech.resume();
   };
-  speech.cancel();
-  speech.speak(utterance);
+
+  // iOS solo permite hablar dentro del mismo toque: si ya hay voces, sin esperar.
+  const voices = speech.getVoices();
+  if (voices.length) {
+    speakWith(voices);
+  } else {
+    feedbackText.textContent = "Cargando voces…";
+    feedbackText.className = "feedback";
+    voicesNotice = true;
+    loadSpeechVoices().then((loaded) => {
+      if (voicesNotice) {
+        feedbackText.textContent = "";
+        voicesNotice = false;
+      }
+      speakWith(loaded);
+    });
+  }
 }
 
-function chooseSpeechVoice(voices, language) {
-  const normalizedLanguage = language.toLocaleLowerCase("en");
-  const languagePrefix = normalizedLanguage.split("-")[0];
-  const candidates = voices.filter((voice) =>
-    voice.lang.toLocaleLowerCase("en").split("-")[0] === languagePrefix
-  );
-  if (!candidates.length) return null;
+let lastSpoken = { text: "", at: 0, slow: false };
+let voicesNotice = false;
+let speechVoicesPromise = null;
 
-  const qualityVoiceNames = /enhanced|premium|natural|neural/i;
-  return candidates.reduce((best, voice) => {
-    const score = (voice.lang.toLocaleLowerCase("en") === normalizedLanguage ? 100 : 0) +
-      (qualityVoiceNames.test(`${voice.name} ${voice.voiceURI}`) ? 40 : 0) +
-      (voice.default ? 20 : 0);
-    const bestScore = (best.lang.toLocaleLowerCase("en") === normalizedLanguage ? 100 : 0) +
-      (qualityVoiceNames.test(`${best.name} ${best.voiceURI}`) ? 40 : 0) +
-      (best.default ? 20 : 0);
-    return score > bestScore ? voice : best;
-  });
+// La lista de voces llega tarde en Chrome, Safari y el navegador de la app.
+function loadSpeechVoices() {
+  const speech = window.speechSynthesis;
+  const current = speech.getVoices();
+  if (current.length) return Promise.resolve(current);
+  if (!speechVoicesPromise) {
+    speechVoicesPromise = Speech.waitForVoices(speech).then((voices) => {
+      if (!voices.length) speechVoicesPromise = null;
+      return voices;
+    });
+  }
+  return speechVoicesPromise;
 }
+
+if ("speechSynthesis" in window) loadSpeechVoices();
 
 function playAudio() {
   const current = activeSteps[currentStepIndex];
@@ -1321,9 +1990,61 @@ document.getElementById("copyMasterPrompt").addEventListener("click", async () =
 document.getElementById("promptLessonSelect").addEventListener("change", updateMasterPrompt);
 checkBtn.addEventListener("click", verifyAnswer);
 continueBtn.addEventListener("click", continueLesson);
+document.getElementById("completeContinue").addEventListener("click", () => {
+  showScreen("course");
+  renderCourse();
+});
 audioBtn.addEventListener("click", playAudio);
 
 setCurriculum("it");
+game = loadGame();
+renderHud();
+renderSoundToggle();
+renderAccount();
+document.getElementById("soundToggle").addEventListener("click", toggleSound);
+accountButton.addEventListener("click", openAuthDialog);
+document.getElementById("closeAuth").addEventListener("click", () => authDialog.close());
+document.getElementById("authSignedOut").addEventListener("submit", submitSignIn);
+document.getElementById("authSignedIn").addEventListener("submit", submitDisplayName);
+document.getElementById("authSignOut").addEventListener("click", signOutAccount);
+window.addEventListener("online", () => syncNow());
+// Otra pestaña guardó algo: esta relee lo guardado para no mostrar ni sobrescribir datos viejos.
+window.addEventListener("storage", (event) => {
+  if (event.key === GAME_STORAGE_KEY || event.key === null) {
+    game = loadGame();
+    renderHud();
+    renderAccount();
+  }
+  if (event.key === storageKey || event.key === null) {
+    progress = loadProgress();
+    if (!screens.course.hidden) renderCourse();
+  }
+});
+document.addEventListener("visibilitychange", () => {
+  if (document.visibilityState !== "visible") return;
+  const hasPending = game.pending.length > 0 || game.pendingTouch;
+  // Al volver a la app se envía lo pendiente y, cada cierto tiempo, se trae lo hecho en otros dispositivos.
+  if (hasPending || Date.now() - lastSyncAt > SYNC_THROTTLE_MS) syncNow();
+});
+if (Api.isEnabled()) {
+  Api.onAuthChange((user, event) => {
+    if (event === "SIGNED_OUT") {
+      // Sesión cerrada desde fuera (caducada o revocada): se desvincula sin borrar lo hecho en el dispositivo.
+      if (currentUser || game.syncedUserId) {
+        syncGeneration += 1;
+        game.syncedUserId = null;
+        saveGame();
+      }
+      setCurrentUser(null);
+      return;
+    }
+    if (!user) return;
+    const changed = user.id !== currentUser?.id;
+    setCurrentUser(user);
+    if (changed) syncNow();
+  });
+  syncNow();
+}
 renderLanguages();
 showScreen("home");
 
